@@ -1,0 +1,348 @@
+Concat treats nulls as empty
+
+ there are several ways to get a textual plan when you need it. Two examples are SET SHOWPLAN_TEXT to get the estimated plan, and SET STATISTICS PROFILE to get the actual query plan.
+ 
+ Table 'Orders'. Scan count 1, logical reads 692, physical reads 0, read-ahead reads 0,lob logical reads 0, lob physical reads 0, lob read-ahead reads 0. SQL Server Execution Times:   CPU time = 15 ms,  elapsed time = 20 ms.:
+ The query only takes around 20 milliseconds (ms) on my VM (Surface Pro 4 with 16 GB of RAM, and 8GB for the VM), scanning the entire table, and touching all 692 pages containing 73595 rows. The pages are all in RAM, so there are no physical reads. This is very common when testing individual queries, so there is no memory pressure. (You can clear the cache using DBCC DROPCLEANBUFFERS, but the most important number for indexing is logical reads. Consistent readings of a large number of physical reads are more indicative of not enough RAM to cache data). However, if this is a table to which data is being actively written, scanning those 692 pages means that every single row is touched, and therefore locked for some amount of time, causing concurrency issues
+ 
+ you can index a computed column as long as it is deterministic. You can tell if a column can be indexed, even if it is computed by using the COLUMNPROPERTYEX() function:
+ SELECT CONCAT(OBJECT_SCHEMA_NAME(object_id), '.', OBJECT_NAME(object_id)) AS TableName,       name AS ColumnName, COLUMNPROPERTYEX(object_id, name, 'IsIndexable') AS IndexableFROM   sys.columnsWHERE is_computed = 1;
+ 
+  Nested loops work best when one set is very small, or the cost of seeking for a row in that set is inexpensive
+  When the cost of seeking in both sets is too costly, a Hash Match operator is used. This operator makes a pseudo hash index by segmenting values into buckets of values that can be easier to scan using a hash function. It does not need any order to the operation, so it can work to join two really large sets together.
+  
+  Merge Join operator, requires sorted inputs to match rows from one large input set to another large set, in a quicker manner than using the Hash Merge algorithm
+  
+  
+  columnstore indexes
+  REBUILD, or REORGANIZE using the COMPRESS_ALL_ROW_GROUPS option 
+  
+  Note NULL columnsIf the column is defined as NULL when creating it, all of the values are NULL in the column when you create the column even if you attach a DEFAULT constraint. When you are creating a NULL column and want to default all of the values in the new column regardless, use WITH VALUES after the DEFAULT specification DEFAULT (value) WITH VALUES.
+  
+  if every column either has the IDENTITY property or has a DEFAULT constraint, you can use DEFAULT VALUES to skip the entire VALUES clause. 
+  INSERT INTO Examples.AllDefaulted
+  DEFAULT VALUES;
+  
+  When evaluating the predicate of a CHECK constraint, the expression must evaluate to FALSE before the new or changed data is rejected. If a column allows NULL, and the expression does not explicitly reject NULL values, then if you need the constraint to fail on any condition, you must explicitly check for NULL.
+  
+  You can determine if a constraint is a table or column level constraint by checking the parent_column_id in the sys.check_constraints system catalog view. If it is NULL, then it is a table constraint.
+  
+  InvoiceId     int NOT NULL       CONSTRAINT FKInvoiceLineItem_Ref_ExamplesInvoice          
+  REFERENCES Examples.Invoice(InvoiceId)            
+  ON DELETE CASCADE            
+  ON UPDATE NO ACTION,
+  
+  
+  ALTER TABLE Examples.BadData WITH NOCHECK   
+  ADD CONSTRAINT CHKBadData_PostiveValue CHECK(PositiveValue > 0);
+  
+  DECLARE @CompanyId INT = NEXT VALUE FOR Examples.Company_SEQUENCE;
+  
+  stored procedures:
+  WITH ENCRYPTION Encrypts the entry in sys.syscomments that contains the text of the STORED PROCEDURE create statement. 
+  WITH RECOMPILE Specifies that a plan is not cached for the procedure, so it is recompiled for every execution. 
+  WITH EXECUTE AS Let’s you change the security context that the procedure is executed under. 
+  FOR REPLICATION Indicates that this is a procedure that is specifically created for replication.
+  
+  If you want to get the value of a parameter after it has been modified in the STORED PROCEDURE, you define the parameter as OUTPUT
+  Using output parameters is the only way to return data to a variable that is not an integer, and is the only way to return more than one value to a variable, no matter the type.
+  
+  One method that was used for many years was to pass in a comma-delimited list. There were many ways of splitting the string, but SQL Server 2016 added a new system function STRING_SPLIT(). So we could pass a variable value such as ‘1,3’ to get three specific rows in the table.
+  
+   SELECT Machine.MachineId, Machine.MachineNumber    
+  FROM   Examples.Machine            
+  JOIN STRING_SPLIT(@MachineList,',') AS StringList                
+  ON StringList.value = Machine.MachineId;
+  
+  the more efficient method of passing in a table of values is to pass a table object.
+  
+  To use a table-valued parameter that is actually a true table object, we start by creating a USER DEFINED TYPE with the table data type. We use a generic structure, because this is a fairly generic usage to fetch a specific set of rows. Note that types are schema-owned, but they are not objects, so their names need not be different from the pool of objects.:
+  
+  CREATE TYPE Examples.SurrogateKeyList 
+  AS 
+  table(    
+  SurrogateKeyId int PRIMARY KEY --note you cannot name constraints for table types
+  );
+  
+  Now you can use this table type as a parameter to the STORED PROCEDURE. You must define it as READONLY, which means that the rows in the table are static. Hence, unlike other parameter values, if you try to INSERT, UPDATE, or DELETE rows you receive an error
+  
+  ALTER PROCEDURE Examples.Machine_MultiSelect    
+  @MachineList Examples.SurrogateKeyList READONLY
+  AS    
+  SET NOCOUNT ON;    
+  SELECT Machine.MachineId, Machine.MachineNumber    FROM   Examples.Machine            
+  JOIN @MachineList AS MachineList                
+  ON MachineList.SurrogateKeyId = Machine.MachineId;
+  
+  
+  We named this USER DEFINED TYPE the same as the TABLE object to reinforce that they are different name spaces, which could be something confusing in an exam question.
+  CREATE TYPE Examples.Machine AS TABLE
+
+(
+
+    MachineId int NOT NULL PRIMARY KEY,
+
+    MachineNumber char(3) NOT NULL UNIQUE,
+
+    Description varchar(50) NOT NULL
+
+);
+
+
+consider this very simple STORED PROCEDURE object that makes no mention of any return value
+CREATE PROCEDURE SimpleReturnValue
+AS    
+DECLARE @NoOp int;
+--------------------------
+
+DECLARE @ReturnCode int;
+
+EXECUTE @ReturnCode = SimpleReturnValue;
+
+SELECT @ReturnCode as ReturnCode;
+
+-------------------------------------
+WHERE CAST(GameTime AS DATE) = @SearchDate; -- bad, as every row will have to be converted
+
+WHERE GameTime >= @SearchDate    AND   GameTime < DATEADD(Day, 1, @SearchDate); -- good, now, the two scalar expressions of @SearchDate and DATEADD(Day, 1, @SearchDate) can be calculated once and used to probe an index 
+
+
+Matching the parameter (or really any variable) to how you are using it is very important. If the sizes don’t match, you can lose data. If the types don’t match, queries can have to implicitly convert the data type in a query, eliminating the use of an index.
+
+When an error is caused by a constraint, the batch continues, but if the transaction is rolled back in a TRIGGER object, the batch stops.
+
+
+There are two methods of throwing an error in Transact-SQL. First is using the THROW statement. THROW lets you specify an error number (50000 or greater, as 49999 and under are system reserved values); a user defined message in plain, Unicode text; and a state value which can be used to send additional information to the client.
+code (THROW or RAISERROR both gie the same output in this case):
+THROW 50000, 'This is an error message',1;
+RAISERROR ('This is an error message',16,1);
+output:
+Msg 50000, Level 16, State 1, Line 1115
+This is an error message
+
+
+ RAISERROR, which seemingly does the same thing, with a few subtle differences. First, when specifying an error message, you can only return error number 50000 using RAISERROR. Second, you can change the error level using RAISERROR. There are a few formatting methods you can use with RAISERROR, along with a syntax form that we won’t review using custom system error messages
+ The big difference between THROW and RAISERROR is how they affect the batch you are running in. THROW stops the batch, and RAISERROR does not
+ 
+ how to handle an error occurring. What makes this difficult is that most errors do not stop processing (an unhandled error from a TRIGGER object is an example of one that ends a batch, as does executing the statement: SET XACT_ABORT ON before your queries that may cause an error, which we discuss in the next section), so when you have a group of modification statements running in a batch without any error handling, they keep running
+ 
+  two prevalent methods of dealing with these errors to stop the execution. First, use the @@ERROR system function to check the error level after each statement, exiting if so. Second, use the TRY...CATCH construct. TRY...CATCH is by far the easiest and most powerful and modern method, but there are places where checking the error level is still a valid and useful thing to do.
+  
+  The @@ERROR system function (also referred to as a global variable, because it is prefixed with @@, though it is technically a system function), tells you the error level of the previous statement.
+  Use @@ERROR after every INSERT statement to see if the statement has completed successfully, 
+  
+  INSERT INTO Examples.ErrorTesting(ErrorTestingId, PositiveInteger)    
+  VALUES (3,3); --Succeeds    
+  IF @@ERROR <> 0       
+  BEGIN            
+  THROW 50000, 'First statement failed', 1;            
+  RETURN -1;       
+  END;
+  
+  BEGIN TRY    --Code you want to execute
+  END TRY
+  BEGIN CATCH    --What to do if the code fails
+  END CATCH;
+  
+  Control is transferred to the CATCH section, and there you are able to decide what to do. You have access to information about the error through a set of system functions which are not cleared until the next error occurs, unlike @@ERROR. They are not scoped to the procedure or batch being run. If one procedure calls another, the called procedure can still see the error status information until an error occurs.
+  
+  ERROR_NUMBER Gives you the number of the error that caused you to be transferred to the CATCH section. 
+  ERROR_MESSAGE This is the text of the error message that was thrown. 
+  ERROR_PROCEDURE If the error occurred in a coded object, this contains the name of that object, otherwise it is NULL. 
+  ERROR_LINE This is the line of the batch or module where the error occurred. 
+  ERROR_SEVERITY The severity of the error. 16 is the normal error severity, higher are generally system errors. 
+  ERROR_STATE The extended error state value that an error message can include.
+  
+  
+  can tell how many transactions have been nested by using the @@TRANCOUNT system function.
+  SELECT @@TRANCOUNT
+  
+  After running the two BEGIN TRANSACTION statements, the result of this query is 2. To save the changes made after the BEGIN TRANSACTION statements, you need an equal number of COMMIT TRANSACTION calls to save the changes. While syntactically there are two nested transactions, there is technically just a single transaction internally. To undo your changes, you only need a solitary ROLLBACK TRANSACTION call to undo the changes.
+  
+   XACT_STATE(). You use this function to determine the current status of a transaction if one is in effect. There are three possible values: 1-There is an active transaction that can be committed; 0-There is no active transaction; -1-There is an active transaction that cannot be committed, also referred to as an uncommitable transaction, or a doomed transaction. An uncommitable transaction is caused by a few rare situations that can occur in complex code such as using XACT_ABORT with an error handler. (XACT_ABORT is a SET options that ends the batch on a transaction that we show later in this section
+   
+   
+   
+   
+   
+   Unlike a DML TRIGGER object, a DDL TRIGGER fires once per statement
+   Note that the DDL TRIGGER object is not a schema-owned object.
+   CREATE TRIGGER DatabaseCreations_ServerDDLTrigger
+   ON ALL SERVER
+   WITH EXECUTE AS 'Exam762Examples_DDLTriggerLogging'
+   FOR CREATE_DATABASE, ALTER_DATABASE, DROP_DATABASE
+   AS
+   
+   
+   You can disable a TRIGGER using the DISABLE TRIGGER statement:
+   
+   DISABLE TRIGGER DatabaseCreations_StopThemAll ON ALL SERVER;
+   
+   
+   CREATE TRIGGER DatabaseChanges_DDLTrigger
+   ON DATABASE
+   WITH EXECUTE AS 'Exam762Examples_DDLTriggerLogging'
+   FOR CREATE_TABLE, ALTER_TABLE, DROP_TABLE
+   AS
+   
+   
+   LOGIN TRIGGER fires whenever a server principal connects to your server
+   
+   
+   
+   
+   
+   
+   
+   
+   
+   
+   simple table-valued UDF:
+   
+   CREATE FUNCTION Sales.Customers_ReturnOrderCountSetSimple(    @CustomerID int,    @OrderDate date = NULL)
+   RETURNS TABLE
+   AS
+   RETURN (SELECT ....)
+   
+   
+   
+   multi-statement table-valued UDF:
+   
+   CREATE FUNCTION Sales.Customers_ReturnOrderCountSetMulti(    @CustomerID int,    @OrderDate date = NULL)
+   RETURNS  @OutputValue TABLE (SalesCount int NOT NULL,  HasBackorderFlag bit NOT NULL)
+   AS 
+   BEGIN    
+   INSERT INTO @OutputValue (SalesCount, HasBackorderFlag)    SELECT .....
+   RETURN;
+   END;
+   
+   
+   Multi-statement table-valued UDFs are always slower than equivalent simple ones.
+   
+   To determine if the FUNCTION is deterministic, use the OBJECTPROPERTY() function:
+   SELECT OBJECTPROPERTY(OBJECT_ID('Examples.UpperCaseFirstLetter'), 'IsDeterministic') AS IsDeterministic
+   
+   
+   If you want SQL Server to roll back the entire transaction and thereby guarantee atomicity, one option is to use the SET XACT_ABORT option to ON prior to executing the transaction like this:
+   SET XACT_ABORT ON;      
+   BEGIN TRANSACTION;
+   
+   
+   SQL Server also supports delayed durable transactions, also known as lazy commits
+   Normally, a ROLLBACK TRANSACTION resets the value of @@TRANCOUNT to 0. However, when a transaction rolls back to a savepoint, @@TRANCOUNT is not reset. The SAVE TRANSACTION statement also has no effect on @@TRANCOUNT.
+   
+   
+   You can force SQL Server to hold the lock for the duration of the transaction by adding the HOLDLOCK table hint like this:
+   BEGIN TRANSACTION;
+   SELECT ParentId, ParentName
+   FROM Examples.TestParent WITH (HOLDLOCK);
+   WAITFOR DELAY '00:00:15';
+   ROLLBACK TRANSACTION;
+   
+   
+   
+   
+   
+   
+   
+    Notice the wait for the exclusive lock for session 2. It must wait until session 1 releases its shared range (RangeS-S) locks that SQL Server takes due to the HOLDLOCK table hint. This table hint is equivalent to setting the isolation level to SERIALIZABLE
+	
+	When troubleshooting blocking situations, look for CONVERT in the request_status column in this DMV. This value indicates the request was granted a lock mode earlier, but now needs to upgrade to a different lock mode and is currently blocked.
+	
+	Another useful DMV is sys.dm_os_waiting_tasks. Whenever a user asks you why a query is taking longer to run than usual, a review of this DMV should be one of your standard troubleshooting steps.
+	
+	
+	You can reset the cumulative values in the sys.dm_os_wait_stats DMV by executing the following statement: DBCC SQLPERF (N’sys.dm_os_wait_stats’, CLEAR);. Otherwise, these values are reset each time that the SQL Server service restarts.
+	
+	Lock escalation occurs when SQL Server detects too much memory, or too many system resources are required for a query’s locks. It then converts one set of locks to another set of locks applied to resources higher in the lock hierarchy. In other words, SQL Server tries to use fewer locks to cover more resources. As an example, SQL Server might choose to escalate a high number of row locks to a table lock
+	
+	Lock escalation occurs when more than 40 percent of the available database engine memory pool is required by lock resources, or at least 5,000 locks are taken in a single T-SQL statement for a single resource. SQL Server converts an intent lock to a full lock, as long as the full lock is compatible with existing locks on the resource. It then releases system resources and locks on the lower level of the lock hierarchy. If the new lock is taken on a row or a page, SQL Server adds an intent lock on the object at the next higher level. However, if other locks prevent lock escalation, SQL Server continues attempting to perform the escalation for each new 1,250 locks it takes.
+	
+	The exam also tests your knowledge about capturing deadlocks without a graph by using Trace Flags 1204 and 1222. You can enable these trace flags by using the following syntax: DBCC TRACEON(1204,1222,-1). Whenever a deadlock occurs, the deadlock victim and the other transaction involved in the deadlock appear in the SQL Server log. See “Detecting and Ending Deadlocks”
+	
+	
+	A memory-optimized table is a highly optimized data structure that SQL Server uses to store data completely in memory without paging to disk. It uses hash and nonclustered ordered indexes to support faster data access from memory than traditional B-tree indexes. SQL Server maintains a copy of the data on disk to guarantee transaction durability and to reload tables during database recovery.
+	
+	natively compiled stored procedures as long as the stored procedure accesses memory-optimized tables only. A natively compiled stored procedure is a stored procedure compiled into machine language for faster execution, lower latency, and lower CPU utilization.
+	
+	SQL Server uses optimistic concurrency management for memory-optimized tables, which eliminates the need for locks and latches and in results in faster operations.
+	
+	Enabling a database for memory-optimized tables requires you to define the filegroup by using the CONTAINS MEMORY_OPTIMIZED_DATA option
+	
+	
+	CREATE DATABASE ExamBook762Ch3_IMOLTP
+	ON PRIMARY (    NAME = ExamBook762Ch3_IMOLTP_data,    FILENAME = 'C:\data\ExamBook762Ch3_IMOLTP.mdf', size=500MB),FILEGROUP ExamBook762Ch3_IMOLTP_FG 
+	CONTAINS MEMORY_OPTIMIZED_DATA (    NAME = ExamBook762Ch3_IMOLTP_FG_Container,    FILENAME = 'C:\data\ExamBook762Ch3_IMOLTP_FG_Container')
+	LOG ON (    NAME = ExamBook762Ch3_IMOLTP_log,    FILENAME = 'C:\data\ExamBook762Ch3_IMOLTP_log.ldf', size=500MB);
+	GO
+	
+	 a memory-optimized table is durable in which case it must have a primary key defined. Furthermore, it must also contain at least one index, which is satisfied below by the specification of NONCLUSTERED on the primary key column
+	 
+	 
+	 CREATE SCHEMA Examples;
+	 GO
+	 CREATE TABLE Examples.Order_Disk (    OrderId INT NOT NULL PRIMARY KEY NONCLUSTERED,    OrderDate DATETIME NOT NULL,    CustomerCode NVARCHAR(5) NOT NULL);
+	 GO
+	 CREATE TABLE Examples.Order_IM (    OrderID INT NOT NULL PRIMARY KEY NONCLUSTERED,    OrderDate DATETIME NOT NULL,    CustomerCode NVARCHAR(5) NOT NULL)
+	 WITH (MEMORY_OPTIMIZED = ON) ----!!!!!!!!!!
+	 ;GO
+	 
+	 SQL Server 2016 does not support the following data types in memory-optimized tables: datetimeoffset, geography, geometry, hierarchyid, rowversion, xml, sql_variant, and user-defined types.
+	 
+	 Natively compiled stored procedures are compiled at the time of creation, unlike interpreted stored procedures that compile at first execution. Furthermore, natively compiled stored procedures can access memory-optimized tables only
+	 
+	 limitations still remain in SQL Server 2016: 
+	 tempdb access You cannot create or access temporary tables, table variables, or table-valued functions in tempdb. Instead, you can create a non-durable memory-optimized table (described later in this section) or memory-optimized table types or table variables.
+	 Cursors As an alternative, you can use set-based logic or a WHILE loop.
+	 CASE statement To work around lack of support for the CASE statement, you can use a table variable to store the result set. The table variable includes a column to serve as a condition flag that you can then use as a filter.
+	 MERGE statement You cannot use a memory-optimized table as the target of a MERGE statement. Therefore, you must use explicit INSERT, UPDATE, or DELETE statements instead. 
+	 SELECT INTO clause You cannot use an INTO clause with a SELECT statement. As an alternative, use INSERT INTO <table> SELECT syntax. 
+	 FROM clause You cannot use a FROM clause or subqueries in an UPDATE statement. As a workaround, you can use a memory-optimized type and a trigger
+PERCENT or WITH TIES in TOP clause There are no alternatives for using these options in a natively compiled stored procedure. 
+DISTINCT with aggregate functions There is no alternative for using this option in a natively compiled stored procedure. 
+Operators: INTERSECT, EXCEPT, APPLY, PIVOT, UNPIVOT, LIKE, CONTAINS There are no alternatives for using these operators in a natively compiled stored procedure. 
+Common table expressions (CTEs) You must rewrite your query to reproduce the functionality of a CTE in a natively compiled stored procedure. 
+Multi-row INSERT statements You must instead use separate INSERT statements in a natively compiled stored procedure. 
+EXECUTE WITH RECOMPILE There is no alternative for using this option in a natively compiled stored procedure. 
+View You cannot reference a view in a natively compiled stored procedure. You must define your desired SELECT statement explicitly in the procedure code.
+
+
+the following portions of the code are specific to native compilation: 
+WITH NATIVE_COMPILATION This clause is required to create a natively compiled stored procedure. 
+SCHEMABINDING This option is required to bind the natively compiled stored procedure to the object that it references. Consequently, you cannot drop tables referenced in the procedure code. Furthermore, you cannot use the wildcard (*) operator, and instead must reference column names explicitly in a SELECT statement. 
+BEGIN ATOMIC...END You use this option to create an atomic block, which is a block of T-SQL statements that succeed or fail together. A natively compiled stored procedure can have only one atomic block. Starting an atomic block creates a transaction if one does not yet exist or creates a savepoint if there is an existing transaction. An atomic block must include options defining the isolation level and language like this: WITH (TRANSACTION ISOLATION LEVEL = SNAPSHOT, LANGUAGE = N’English’).
+
+A memory-optimized table can have up to eight non-clustered indexes, all of which are covering indexes. That is, they include all columns in the table. 
+In addition, updates to an indexed memory-optimized table do not get logged.
+An index for a memory-optimized table can be one of the following three types:
+Hash ,
+columnstore, 
+Nonclustered B-tree You use a memory-optimized nonclustered B-tree index when your queries have an ORDER BY clause on an indexed column, or when your queries return a few records by performing range selections against an index column using the greater than (>) or less than (<) operators, or testing an indexed column for inequality.
+nonclustered B-tree index for this query pattern. It works best for range selections in contrast to a hash index which works best for point lookups or a columnstore index which works best for large table scans.
+
+
+
+SQL Server uses statistics to determine a column’s cardinality, which is the number of rows containing a specific value in a column For example, when a value is unique in a column, such as a primary key, the cardinality is 1. When a column is highly unique like this, it is commonly characterized as having high selectivity or high cardinality
+
+To see statistics for a table, use the DBCC SHOW_STATISTICS
+
+Table Scan operator
+As we explained in Chapter 1, SQL Server must read a heap row by row to find the rows for a query. This operation can perform slowly when run against a large table
+Clustered Index Scan operator
+Another potential problem for query performance is the use of the Clustered Index Scan operator. It is similar in concept to the Table Scan operator in that SQL Server must scan all the data. This might occur when the query must return so many rows that using the index to find specific rows is no longer advantageous, index selectivity is too low, or statistics are obsolete
+Importantly, the WHERE clause must have a predicate that includes a column on one side of the operator and an expression on the other side with both the column and expression having the same data type. If you use the LIKE operator in the WHERE clause, you cannot use a wildcard as the first character in the search string.That said, an index scan is not necessarily a bad operation. It is more efficient than a table scan by comparison
+
+Clustered Index Seek is a preferred operator because all data in the table is also included in the index and SQL Server can return results directly from the index without performing additional steps.
+Index Seek (NonClustered) and Key Lookup (Clustered) operatorsLike the Clustered Index Seek operator, the Index Seek (NonClustered) operator is a much better operator to see in a query plan than a Table Scan or a Clustered Index Scan operator because it can selectively find rows in the index rather than read all the rows, although this behavior is dependent on the query. On the other hand, if the non-clustered index is not a covering index, the query plan also includes a Key Lookup (Clustered) operator, which adds a slight overhead to query performance
+RID Lookup operator versus Key Lookup (Clustered) operator
+When a query accesses a table without a clustered index, SQL Server uses the RID Lookup operator instead of the Key Lookup (Clustered) operator. The net effect of each operator type has a similar effect on query performance which can be mitigated by the addition of a covering index or a clustered index.
+Hash Match (Aggregate) operatorAggregations in a query can have a negative effect on performance and should be reviewed carefully.Options to consider for minimizing the impact on performance when performing aggregations is to minimize the number of rows to aggregate where possible or to use an indexed view to pre-aggregate rows
+Hash Match (Inner Join) operator: Hash Match (Inner Join) operator is a blocking operator as it requires SQL Server to gather data from each data set before it can perform the join.
+ The Nested Loops operator is an efficient operation that compares two data sets row by row. For each row output by the top operator in the query plan (known as the inner data set), which is the index scan on the small Colors table, SQL Server scans the rows output by the bottom operator (known as the outer data set), which is the index seek on the StockItems table. 
+ 
+ 
+ 
+ 
+ Basic This service tier has a maximum database size of 2 GB and performance level of 5 DTUs. You use this option when you need a small database for an application or website with relatively few concurrent requests. The benchmark transaction rate is 16,600 transactions per hour. 
+ Premium This service tier has a maximum database size of 1 TB and performance levels ranging from 125 to 4,000 DTUs. You use this option for enterprise-level database requirements. With 1,000 DTUs, the benchmark transaction rate is 735 transactions per second.
+ Standard This service tier has a maximum database size of 250 GB and performance levels ranging from 10 to 100 DTUs. You can use this option when a database needs to support multiple applications and multiple concurrent requests for workgroup and web applications. With 50 DTUs, the benchmark transaction rate is 2,570 transactions per minute. 
