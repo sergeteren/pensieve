@@ -22,14 +22,15 @@ Created on Tue Feb 18 08:28:40 2020
         
     
     
-number = 16
+number = 15
 number = abs(int(number))
 i = -1
 
 while i <= number**(0.5):
     i += 1
     print(f'i: {i}, square: {number**(0.5)}')
-    if i*i == number:
+    check = i*i == number
+    if check==True:
         square = True
         break
     else:
