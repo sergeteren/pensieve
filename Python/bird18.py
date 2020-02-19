@@ -30,7 +30,7 @@ while i <= number**(0.5):
     i += 1
     print(f'i: {i}, square: {number**(0.5)}')
     check = i*i == number
-    if check==True:
+    if check:
         square = True
         break
     else:
