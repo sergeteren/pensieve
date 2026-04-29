@@ -2,7 +2,9 @@
 """
 Created on Tue Feb 18 08:28:40 2020
 
-@author: homka
+@author: 
+
+
 """
 #
 #number = 15
