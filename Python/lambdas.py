@@ -2,7 +2,6 @@
 """
 Created on Thu Feb  6 18:42:18 2020
 
-@author: Julia
 """
 #
 #add = lambda x,y:x+y
