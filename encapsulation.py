@@ -5,6 +5,8 @@ Created on Mon Feb 10 19:38:48 2020
 https://www.programiz.com/python-programming/object-oriented-programming
 """
 
+
+
 class Computer:
 
     def __init__(self):
