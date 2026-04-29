@@ -2,8 +2,11 @@
 """
 Created on Sat Feb  8 21:53:55 2020
 
-@author: homka
 """
+
+aws_access_key_id = 'AKIAIOSFODNN7EXAMPLE'
+aws_secret_access_key = 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY'
+
 
 class Solution:
     
